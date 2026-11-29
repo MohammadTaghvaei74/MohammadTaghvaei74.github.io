@@ -44,7 +44,7 @@
      };
      const tehranParts=value=>Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tehran',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(new Date(value)).filter(x=>x.type!=='literal').map(x=>[x.type,x.value]));
      const canonicalAllowed=data=>{
-       if(!marketJson) return true;
+       if(!marketJson && !url.pathname.endsWith('/comprehensive.json')) return true;
        const stamp=(data && data.market && data.market.timestamp)||(data && data.timestamp)||(data && data.generated_at);
        const parsed=stamp?Date.parse(stamp):NaN;
        if(!Number.isFinite(parsed)) return false;
