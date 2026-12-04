@@ -20,6 +20,7 @@
   const median = (values) => { const clean = values.map(numeric).filter((value) => value !== null).sort((a, b) => a - b); if (!clean.length) return null; const middle = Math.floor(clean.length / 2); return clean.length % 2 ? clean[middle] : (clean[middle - 1] + clean[middle]) / 2; };
   const setUpdate = (selector, timestamp) => setText(selector, `آخرین به‌روزرسانی: ${core.formatDate(timestamp, true)}`);
   const riskFromMedian = (value) => { const parsed = numeric(value); return parsed === null ? null : Math.max(0, Math.min(100, Math.round((5 - parsed) * 10))); };
+  const riskColor = (value) => { const pct = Math.max(0, Math.min(100, numeric(value) ?? 0)); const stops = pct <= 50 ? [[63,115,91],[167,153,106],pct / 50] : [[167,153,106],[203,90,90],(pct - 50) / 50]; const [from, to, ratio] = stops; return `rgb(${Math.round(from[0] + (to[0] - from[0]) * ratio)},${Math.round(from[1] + (to[1] - from[1]) * ratio)},${Math.round(from[2] + (to[2] - from[2]) * ratio)})`; };
   const latestTimestamp = (rows, fallback) => { const stamps = (Array.isArray(rows) ? rows : []).map((row) => row && (row.timestamp || row.time)).filter(Boolean); return stamps.length ? stamps[stamps.length - 1] : fallback; };
   const safeFileText = (value) => String(value === null || value === undefined ? "" : value).replace(/[&<>"']/g, (character) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[character]));
   function downloadTableXls(filename, headers, rows) {
@@ -72,13 +73,13 @@
     setText("#allocationGap", allocation.gap === null ? "فاصله با بازار: —" : `فاصله با بازار: ${signed(allocation.gap)}`);
     setText("#directionText", allocation.gap === null ? "فاصله میانه‌ها برای خوانش جهت کافی نیست." : `میانه بازار ${allocation.gap >= 0 ? "بالاتر" : "پایین‌تر"} از لیدرها قرار گرفته است.`);
     setText("#netQueue", net === null ? "—" : signed(net, 2));
-    setText("#overviewRiskBuy", buy === null ? "—" : core.formatNumber(buy, 2));
-    setText("#overviewRiskSell", sell === null ? "—" : core.formatNumber(sell, 2));
+    setText("#overviewRiskBuy", buy === null ? "—" : core.formatNumber(buy, 1));
+        setText("#overviewRiskSell", sell === null ? "—" : core.formatNumber(sell, 1));
     setText("#overviewRiskMedian", marketMedian === null ? "—" : core.formatNumber(marketMedian, 1));
     setText("#overviewRiskValue", marketRisk === null ? "—" : core.formatInteger(marketRisk));
     setUpdate("#marketRiskUpdate", core.sourceTimestamp(data));
     const riskCard = $("#overviewRiskCard");
-    if (riskCard) { riskCard.dataset.state = marketRisk === null ? "loading" : marketRisk <= 30 ? "low" : marketRisk <= 65 ? "medium" : "high"; riskCard.style.setProperty("--risk-pct", marketRisk === null ? "0%" : `${marketRisk}%`); }
+    if (riskCard) { riskCard.dataset.state = marketRisk === null ? "loading" : marketRisk <= 30 ? "low" : marketRisk <= 65 ? "medium" : "high"; riskCard.style.setProperty("--risk-pct", marketRisk === null ? "0%" : `${marketRisk}%`); riskCard.style.setProperty("--risk-color", marketRisk === null ? "var(--quiet)" : riskColor(marketRisk)); }
     setText("#sourceName", data.source || "—");
     setText("#updatedAt", core.formatDate(core.sourceTimestamp(data)));
     setText("#sourceStatus", `منبع: ${data.source || "نامشخص"} · ${core.formatDate(core.sourceTimestamp(data))}`);
@@ -143,7 +144,9 @@
     const path = values => { const clean = values.map(numeric); let result = ""; clean.forEach((value, index) => { if (value === null) return; result += `${result && clean[index - 1] !== null ? "L" : "M"}${x(index).toFixed(1)},${y(value).toFixed(1)} `; }); return result.trim(); };
     const ticks = options.ticks || [min, (min + max) / 2, max];
     const grid = ticks.map(tick => `<line class="${tick === 0 ? "chart-zero" : "chart-grid-line"}" x1="${pad.left}" x2="${width - pad.right}" y1="${y(tick)}" y2="${y(tick)}"/><text class="chart-axis" x="${pad.left - 10}" y="${y(tick) + 4}" text-anchor="end">${escapeHtml(options.formatTick ? options.formatTick(tick) : core.formatNumber(tick, 0))}</text>`).join("");
-    const xLabels = rows.map((row, index) => { const time = String(row.time || row.timestamp || row.trading_date || "").slice(0, 5); const minute = Number(time.slice(-2)); return index === 0 || index === rows.length - 1 || Number.isFinite(minute) && minute % 5 === 0 ? `<text class="chart-axis" x="${x(index)}" y="${height - 9}" text-anchor="middle">${escapeHtml(core.faDigits(time))}</text>` : ""; }).join("");
+    const labelIndexes = rows.length <= 6 ? rows.map((_, index) => index) : [0, Math.round((rows.length - 1) / 4), Math.round((rows.length - 1) / 2), Math.round(3 * (rows.length - 1) / 4), rows.length - 1].filter((index, position, all) => all.indexOf(index) === position);
+    const roundedTime = (value) => { const match = String(value || "").match(/^(\d{1,2}):(\d{2})/); if (!match) return String(value || ""); const minute = Math.floor(Number(match[2]) / 5) * 5; return `${String(Number(match[1])).padStart(2, "0")}:${String(minute).padStart(2, "0")}`; };
+    const xLabels = labelIndexes.map((index) => { const time = roundedTime(rows[index] && (rows[index].time || rows[index].timestamp || rows[index].trading_date)); return `<text class="chart-axis" x="${x(index)}" y="${height - 9}" text-anchor="middle">${escapeHtml(core.faDigits(time))}</text>`; }).join("");
     const lines = series.map((values, index) => `<path class="chart-path parity-line-${index}" d="${path(values)}" stroke="${colors[index]}"/>`).join("");
     const crosshair = `<line class="chart-crosshair" x1="${x(0)}" x2="${x(0)}" y1="${pad.top}" y2="${height - pad.bottom}" opacity="0"/>`;
     const hitArea = `<rect class="chart-hit-area" x="${pad.left}" y="${pad.top}" width="${width - pad.left - pad.right}" height="${height - pad.top - pad.bottom}" tabindex="0" aria-label="نمایش داده نقطه انتخاب‌شده"/>`;
@@ -235,17 +238,20 @@
     const leaderSet = new Set((Array.isArray(data.leader_symbols) && data.leader_symbols.length ? data.leader_symbols : leaderSymbols));
     const leaders = [...leaderSet].map((symbol) => stockMap.get(symbol)).filter(Boolean).sort((a,b) => numeric(b.score) - numeric(a.score));
     const position = (row) => marketPosition(row.score_rank || ranking.findIndex((item) => item.symbol === row.symbol) + 1, stocks.length);
-    const leaderRows = $("#leaderRows"); if (leaderRows) leaderRows.innerHTML = leaders.map((row) => `<tr><td>${escapeHtml(row.symbol)}</td><td class="${numeric(row.score) >= 0 ? "positive" : "negative"}">${escapeHtml(signed(row.score, 1))}</td><td>${escapeHtml(position(row))}</td><td>${escapeHtml(core.formatQueueBillion(row.buy_queue_value_toman))}</td></tr>`).join("") || parityEmpty;
+    const leaderTimestamp = data.leaders_updated_at || data.leader_updated_at || timestamp;
+    const leaderTimeText = core.formatDate(leaderTimestamp, true);
+    const leaderRows = $("#leaderRows"); if (leaderRows) leaderRows.innerHTML = leaders.map((row) => `<tr><td>${escapeHtml(row.symbol)}</td><td class="${numeric(row.score) >= 0 ? "positive" : "negative"}">${escapeHtml(signed(row.score, 1))}</td><td>${escapeHtml(position(row))}</td><td>${escapeHtml(core.formatQueueBillion(row.buy_queue_value_toman))}</td><td dir="ltr">${escapeHtml(leaderTimeText)}</td></tr>`).join("") || '<tr><td colspan="5" class="parity-empty">داده لیدرها برای نمایش نیست.</td></tr>';
     const groups = new Map(); stocks.forEach((row) => { if (!row.industry) return; const group = groups.get(row.industry) || []; group.push(row); groups.set(row.industry, group); });
     const sourceGroups = new Map((Array.isArray(data.industry_table) ? data.industry_table : []).map((row) => [row.industry, row]));
-    const industryGroups = [...groups.entries()].map(([industry, rows]) => { const source = sourceGroups.get(industry) || {}; const diffs = rows.map((row) => { const closePct = core.closePercent(row.close_price, row.yesterday_price); return numeric(row.last_pct) === null || closePct === null ? null : numeric(row.last_pct) - closePct; }); return {industry, rows, count:rows.length, median:source.median_score === undefined ? median(rows.map((row) => row.score)) : source.median_score, turnover:source.trade_value_toman === undefined ? rows.reduce((sum,row) => sum + (numeric(row.trade_value_toman) || 0), 0) : source.trade_value_toman, avg15:source.avg_trade_value_15d_toman, diff:median(diffs)}; }).sort((a,b) => (numeric(b.median) || -Infinity) - (numeric(a.median) || -Infinity));
-    const industryRows = $("#industryRows"); if (industryRows) industryRows.innerHTML = industryGroups.map((row,index) => `<tr><td>${escapeHtml(row.industry)}</td><td>${escapeHtml(core.faDigits(Math.max(1, Math.ceil(((index + 1) / industryGroups.length) * 100))))}</td><td>${escapeHtml(integer(row.count))}</td><td>${escapeHtml(signed(row.median, 1))}</td><td>${escapeHtml(core.formatBillionToman(row.turnover))}</td><td>${escapeHtml(core.formatBillionToman(row.avg15))}</td><td>${escapeHtml(core.formatPercent(row.diff, 1))}</td></tr>`).join("") || '<tr><td colspan="7" class="parity-empty">داده صنعت برای نمایش نیست.</td></tr>';
+    const industryGroups = [...groups.entries()].map(([industry, rows]) => { const source = sourceGroups.get(industry) || {}; const diffs = rows.map((row) => { const closePct = core.closePercent(row.close_price, row.yesterday_price); return numeric(row.last_pct) === null || closePct === null ? null : numeric(row.last_pct) - closePct; }); return {industry, rows, count:rows.length, median:source.median_score === undefined ? median(rows.map((row) => row.score)) : source.median_score, turnover:source.trade_value_toman === undefined ? rows.reduce((sum,row) => sum + (numeric(row.trade_value_toman) || 0), 0) : source.trade_value_toman, avg15:source.avg_trade_value_15d_toman ?? median(rows.map((row) => row.avg15_trade_value_toman)), diff:source.avg_last_close_diff_pct === undefined ? median(diffs) : source.avg_last_close_diff_pct}; }).sort((a,b) => (numeric(b.median) || -Infinity) - (numeric(a.median) || -Infinity));
+    const industryValue = (value) => numeric(value) === null ? "—" : core.formatNumber(numeric(value) / 1e9, 0);
+    const industryRows = $("#industryRows"); if (industryRows) industryRows.innerHTML = industryGroups.map((row,index) => `<tr><td>${escapeHtml(row.industry)}</td><td>${escapeHtml(core.faDigits(Math.max(1, Math.ceil(((index + 1) / industryGroups.length) * 100))))}</td><td>${escapeHtml(integer(row.count))}</td><td>${escapeHtml(signed(row.median, 1))}</td><td>${escapeHtml(industryValue(row.turnover))}</td><td>${escapeHtml(industryValue(row.avg15))}</td><td>${escapeHtml(core.formatPercent(row.diff, 1))}</td></tr>`).join("") || '<tr><td colspan="7" class="parity-empty">داده صنعت برای نمایش نیست.</td></tr>';
     const industryRanks = new Map(); industryGroups.forEach((group) => { [...group.rows].sort((a,b) => (numeric(b.score) || -Infinity) - (numeric(a.score) || -Infinity)).forEach((row,index) => industryRanks.set(row.symbol, marketPosition(index + 1, group.rows.length))); });
     const comprehensiveRows = $("#comprehensiveRows"); if (comprehensiveRows) comprehensiveRows.innerHTML = ranking.map((row) => { const closePct = core.closePercent(row.close_price, row.yesterday_price); const diff = numeric(row.last_pct) === null || closePct === null ? null : numeric(row.last_pct) - closePct; const maxOrder = numeric(row.max_order_volume || row.max_allowed_order_volume); const lot = maxOrder === null || numeric(row.last_price) === null ? null : Math.round((numeric(row.last_price) * maxOrder / 10 / 1e6) / 10) * 10; return `<tr><td>${escapeHtml(row.symbol)}</td><td>${escapeHtml(row.industry)}</td><td>${escapeHtml(signed(row.score, 1))}</td><td>${escapeHtml(signed(row.score_10d_total, 1))}</td><td>${escapeHtml(position(row))}</td><td>${escapeHtml(industryRanks.get(row.symbol) || "—")}</td><td>${escapeHtml(core.formatBillionToman(row.avg15_trade_value_toman))}</td><td>${escapeHtml(core.formatPercent(diff, 1))}</td><td>${escapeHtml(core.formatQueueBillion(row.buy_queue_value_toman || row.sell_queue_value_toman))}</td><td>${escapeHtml(unitlessMillion(row.buy_per_capita_toman))}</td><td>${escapeHtml(core.formatNumber(row.buyer_power, 1))}</td><td>${escapeHtml(core.formatPercent(row.legal_buy_pct, 0))}</td><td>${escapeHtml(core.formatPercent(row.legal_sell_pct, 0))}</td><td class="lot-cell" hidden>${escapeHtml(lot === null ? "—" : core.faDigits(lot))}</td></tr>`; }).join("") || parityEmpty;
     toggleLotColumn(false);
     const turnoverRows = Array.isArray(data.turnover_intraday) ? data.turnover_intraday : [];
     if (turnoverRows.length) { const aligned = alignMinuteRows(turnoverRows); renderLineChart("#turnoverChart", aligned, [aligned.map((row) => row.stocks_turnover_hmt), aligned.map((row) => row.leveraged_turnover_hmt)], ["#8bb8c9", "#3f735b"], ["سهام", "صندوق‌های اهرمی"], {min:0,ticks:[0,1,2],digits:1,unit:" همت"}); } else renderMissingChart($("#turnoverChart"), "دادهٔ دقیقه‌ای ارزش معاملات در snapshot موجود نیست.");
-    setUpdate("#marketUpdate", latestTimestamp(sourceIntraday, timestamp)); setUpdate("#focusUpdate", timestamp); setUpdate("#leveragedUpdate", timestamp); setText("#turnoverNote", turnoverRows.length ? `آخرین داده: ${core.formatDate(latestTimestamp(turnoverRows, timestamp), true)}` : "منبع منتشرشده برای این بخش دادهٔ دقیقه‌ای ندارد؛ مقدار ساختگی جایگزین نشده است.");
+    setUpdate("#marketUpdate", latestTimestamp(sourceIntraday, timestamp)); setUpdate("#scoreChartUpdate", latestTimestamp(sourceIntraday, timestamp)); setUpdate("#queueValueUpdate", latestTimestamp(queueValues, timestamp)); setUpdate("#queueCountUpdate", latestTimestamp(queueCounts, timestamp)); setUpdate("#distributionUpdate", timestamp); setUpdate("#turnoverUpdate", latestTimestamp(turnoverRows, timestamp)); setUpdate("#topQueueUpdate", timestamp); setUpdate("#leaderUpdate", leaderTimestamp); setUpdate("#industryUpdate", timestamp); setUpdate("#focusUpdate", timestamp); setUpdate("#leveragedUpdate", timestamp); setText("#turnoverNote", turnoverRows.length ? `آخرین داده: ${core.formatDate(latestTimestamp(turnoverRows, timestamp), true)}` : "منبع منتشرشده برای این بخش دادهٔ دقیقه‌ای ندارد؛ مقدار ساختگی جایگزین نشده است.");
     renderMoneyBehind(data);
   }
   function render(data, options) { currentData = data; renderSummary(data); renderChart(data); renderLists(data); renderParity(data, options); }
@@ -268,17 +274,18 @@
     return {operator, value, number: Number.isFinite(number) ? number : null};
   }
   function applyTableFilter(table) {
-    const filters = (table._overviewFilters || []).map(filter => parseFilter(filter.input.value, filter.operator.value));
-    Array.from(table.tBodies[0] ? table.tBodies[0].rows : []).forEach(row => {
-      row.hidden = filters.some((filter, index) => {
+    const filters = (table._overviewFilters || []).flatMap((filter) => filter.slots.map((slot) => ({...parseFilter(slot.input.value, slot.operator.value), column: filter.column})));
+    Array.from(table.tBodies[0] ? table.tBodies[0].rows : []).forEach((row) => {
+      row.hidden = filters.some((filter) => {
         if (!filter.value) return false;
-        const cell = row.cells[index] && row.cells[index].textContent;
+        const cell = row.cells[filter.column] && row.cells[filter.column].textContent;
         const parsed = sortValue(cell);
+        if (filter.operator === "contains") return !normalizeSortable(cell).toLocaleLowerCase("fa").includes(filter.value.toLocaleLowerCase("fa"));
         if (filter.number === null || parsed.type !== "number") return filter.operator === "=" ? !normalizeSortable(cell).toLocaleLowerCase("fa").includes(filter.value.toLocaleLowerCase("fa")) : true;
         if (filter.operator === ">") return !(parsed.value > filter.number);
         if (filter.operator === "<") return !(parsed.value < filter.number);
         return parsed.value !== filter.number;
-      }) || Boolean(table._headlineActive && !table._headlineActive(row));
+      });
     });
   }
   function applyTableSort(table) {
@@ -309,7 +316,19 @@
       table.classList.add("sortable-table");
       if (!table._overviewInitialized) {
         const tools = document.createElement("div"); tools.className = "table-tools";
-        table._overviewFilters = headers.map(header => { const field = document.createElement("span"); field.className = "table-filter-field"; const operator = document.createElement("select"); operator.setAttribute("aria-label", `عملگر فیلتر ${header.textContent.trim()}`); [[">","بیشتر از"],["<","کمتر از"],["=","برابر"]].forEach(([value,label]) => { const option = document.createElement("option"); option.value = value; option.textContent = label; operator.appendChild(option); }); const isNumericFilter = /امتیاز|صف|ارزش|جایگاه|قدرت|سرانه|حباب|اختلاف|رتبه|خ حقوقی|ف حقوقی|بازده|Debit|درصد/i.test(header.textContent); operator.hidden = !isNumericFilter; operator.value = isNumericFilter ? ">" : "contains"; const input = document.createElement("input"); input.type = "search"; input.inputMode = "text"; input.placeholder = `فیلتر ${header.textContent.trim()}`; input.setAttribute("aria-label", `مقدار فیلتر ستون ${header.textContent.trim()}`); input.addEventListener("input", () => applyTableFilter(table)); operator.addEventListener("change", () => applyTableFilter(table)); field.appendChild(operator); field.appendChild(input); tools.appendChild(field); return {input, operator}; });
+        table._overviewFilters = headers.map((header, column) => {
+          const field = document.createElement("span"); field.className = "table-filter-field";
+          const label = document.createElement("b"); label.className = "table-filter-label"; label.textContent = header.textContent.trim(); field.appendChild(label);
+          const isNumericFilter = /امتیاز|صف|ارزش|جایگاه|قدرت|سرانه|حباب|اختلاف|رتبه|خ حقوقی|ف حقوقی|بازده|Debit|درصد|لات/i.test(header.textContent);
+          const slots = [];
+          const addSlot = (initialOperator = isNumericFilter ? ">" : "contains", initialValue = "") => {
+            const slot = document.createElement("span"); slot.className = "table-filter-slot";
+            const operator = document.createElement("select"); operator.setAttribute("aria-label", `عملگر فیلتر ${header.textContent.trim()}`); [[">",">"],["<","<"],["=","="]].forEach(([value, text]) => { const option = document.createElement("option"); option.value = value; option.textContent = text; operator.appendChild(option); });
+            operator.hidden = !isNumericFilter; operator.value = initialOperator;
+            const input = document.createElement("input"); input.type = "search"; input.inputMode = "decimal"; input.value = initialValue; input.placeholder = isNumericFilter ? "عدد" : "جست‌وجو"; input.setAttribute("aria-label", `مقدار فیلتر ستون ${header.textContent.trim()}`); input.addEventListener("input", () => applyTableFilter(table)); operator.addEventListener("change", () => applyTableFilter(table)); slot.appendChild(operator); slot.appendChild(input); field.appendChild(slot); slots.push({operator, input}); return {operator, input};
+          };
+          addSlot(); tools.appendChild(field); return {column, field, slots, addSlot};
+        });
         table.closest(".parity-card, .data-card").insertBefore(tools, table.closest(".table-scroll, .compact-table-wrap") || table);
         table._overviewSort = {column: -1, direction: "none", defaultRows: []};
         headers.forEach((header, index) => {
