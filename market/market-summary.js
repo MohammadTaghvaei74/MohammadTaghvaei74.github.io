@@ -26,7 +26,7 @@
    const median=host.querySelector('[data-summary-value="median"]');median.textContent=m.median===null?'ناموجود':scoreFmt.format(m.median);median.dataset.available=String(m.median!==null);
    const riskValue=host.querySelector('[data-market-risk-value]');riskValue.textContent=risk.value===null?'—':numberFmt.format(risk.value);riskValue.dataset.available=String(risk.value!==null);
    const riskHost=host.querySelector('#marketRisk');if(riskHost)riskHost.dataset.state=risk.value===null?'loading':risk.value<=30?'low':risk.value<=65?'medium':'high';
-   host.querySelector('.market-summary-source').textContent=last?'منبع: داده پذیرفته شده بازار؛ ریسک فقط از ميانه امتياز کل بازار محاسبه شده است.':'در انتظار دریافت داده بازار؛ مقادیر هنوز قابل تایید نیستند.';host.dataset.state=last?'received':'loading';
+   host.querySelector('.market-summary-source').textContent=last?'منبع: داده پذیرفته‌شده بازار؛ ریسک فقط از میانه امتیاز کل بازار محاسبه شده است.':'در انتظار دریافت داده بازار؛ مقادیر هنوز قابل تایید نیستند.';host.dataset.state=last?'received':'loading';
   }
   function boot(){
    const overview=doc.querySelector('#overview'),pair=doc.querySelector('.daily-overview-pair');if(!overview||!pair)return;host=doc.querySelector('#market-summary');if(host)return;
