@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="overview-2.css?v=apple-design-2" />
+    <link rel="stylesheet" href="overview-2.css?v=apple-design-3" />
     <title>نمای کلی ۲ | نبض بازار</title>
   </head>
   <body>
@@ -39,6 +39,15 @@
       </header>
 
       <main>
+        <section class="risk-strip" aria-labelledby="marketRiskTitle">
+          <div class="risk-strip-head"><div><span class="card-kicker">۰۱ / خوانش سریع</span><h2 id="marketRiskTitle">وضعیت بازار</h2></div><p class="section-update" id="marketRiskUpdate">آخرین به‌روزرسانی: —</p></div>
+          <div class="risk-strip-grid">
+            <div class="risk-stat"><span>صف خرید</span><strong id="overviewRiskBuy">—</strong><small>همت</small></div>
+            <div class="risk-stat"><span>صف فروش</span><strong id="overviewRiskSell">—</strong><small>همت</small></div>
+            <div class="risk-stat"><span>میانه امتیاز بازار</span><strong id="overviewRiskMedian">—</strong><small>بدون بازار پایه</small></div>
+            <div class="risk-stat risk-stat-primary" id="overviewRiskCard"><span>ریسک بازار</span><strong id="overviewRiskValue">—</strong><small>از ۱۰۰ · فقط بر اساس میانه</small></div>
+          </div>
+        </section>
 
         <section class="section-block" aria-labelledby="focusTitle">
           <div class="section-head"><div><span class="card-kicker">۰۳ / تمرکز بازار</span><h2 id="focusTitle">جاهایی که ارزش نگاه دارند</h2></div><p class="section-update" id="focusUpdate">آخرین به‌روزرسانی: —</p></div>
@@ -85,6 +94,6 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <script src="../core.js?v=overview-2-1"></script>
-    <script src="overview-2.js?v=overview-2-1" defer></script>
+    <script src="overview-2.js?v=overview-2-2" defer></script>
   </body>
 </html>

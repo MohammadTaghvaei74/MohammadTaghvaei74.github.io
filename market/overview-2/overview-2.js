@@ -19,6 +19,7 @@
   const marketPosition = (rank, total) => { const r = numeric(rank), n = numeric(total); return r === null || n === null || n <= 0 ? "—" : core.faDigits(Math.max(1, Math.ceil((r / n) * 100))); };
   const median = (values) => { const clean = values.map(numeric).filter((value) => value !== null).sort((a, b) => a - b); if (!clean.length) return null; const middle = Math.floor(clean.length / 2); return clean.length % 2 ? clean[middle] : (clean[middle - 1] + clean[middle]) / 2; };
   const setUpdate = (selector, timestamp) => setText(selector, `آخرین به‌روزرسانی: ${core.formatDate(timestamp, true)}`);
+  const riskFromMedian = (value) => { const parsed = numeric(value); return parsed === null ? null : Math.max(0, Math.min(100, Math.round((5 - parsed) * 10))); };
   const latestTimestamp = (rows, fallback) => { const stamps = (Array.isArray(rows) ? rows : []).map((row) => row && (row.timestamp || row.time)).filter(Boolean); return stamps.length ? stamps[stamps.length - 1] : fallback; };
   const safeFileText = (value) => String(value === null || value === undefined ? "" : value).replace(/[&<>"']/g, (character) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[character]));
   function downloadTableXls(filename, headers, rows) {
@@ -57,6 +58,7 @@
     const sell = numeric(market.sell_value_hmt);
     const net = buy === null || sell === null ? null : buy - sell;
     const allocation = core.allocation(marketMedian, leaderMedian);
+    const marketRisk = riskFromMedian(marketMedian);
     const age = sourceAge(core.sourceTimestamp(data));
     const mood = marketMedian === null ? "خوانش بازار در دسترس نیست" : marketMedian > 2 ? "مثبت و پرقدرت" : marketMedian > 0 ? "مثبت اما متعادل" : marketMedian < -2 ? "فشار عرضه" : "خنثی / نوسانی";
 
@@ -70,6 +72,13 @@
     setText("#allocationGap", allocation.gap === null ? "فاصله با بازار: —" : `فاصله با بازار: ${signed(allocation.gap)}`);
     setText("#directionText", allocation.gap === null ? "فاصله میانه‌ها برای خوانش جهت کافی نیست." : `میانه بازار ${allocation.gap >= 0 ? "بالاتر" : "پایین‌تر"} از لیدرها قرار گرفته است.`);
     setText("#netQueue", net === null ? "—" : signed(net, 2));
+    setText("#overviewRiskBuy", buy === null ? "—" : core.formatNumber(buy, 2));
+    setText("#overviewRiskSell", sell === null ? "—" : core.formatNumber(sell, 2));
+    setText("#overviewRiskMedian", marketMedian === null ? "—" : core.formatNumber(marketMedian, 1));
+    setText("#overviewRiskValue", marketRisk === null ? "—" : core.formatInteger(marketRisk));
+    setUpdate("#marketRiskUpdate", core.sourceTimestamp(data));
+    const riskCard = $("#overviewRiskCard");
+    if (riskCard) riskCard.dataset.state = marketRisk === null ? "loading" : marketRisk <= 30 ? "low" : marketRisk <= 65 ? "medium" : "high";
     setText("#sourceName", data.source || "—");
     setText("#updatedAt", core.formatDate(core.sourceTimestamp(data)));
     setText("#sourceStatus", `منبع: ${data.source || "نامشخص"} · ${core.formatDate(core.sourceTimestamp(data))}`);
