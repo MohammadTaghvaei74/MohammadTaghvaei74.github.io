@@ -356,6 +356,11 @@ def main() -> int:
     from market.industry_table import build_industry_table
     with sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True) as industry_conn:
         market["industry_table"] = build_industry_table(stocks, generated, industry_conn)
+    with sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True) as money_conn:
+        money_conn.row_factory = sqlite3.Row
+        market["money_behind"] = p.build_money_behind(money_conn, stocks, generated)
+    with sqlite3.connect(DB_PATH, timeout=30) as money_write_conn:
+        p.persist_money_behind(money_write_conn, market["money_behind"], generated[:10])
     comprehensive = {
         "schema_version": 2,
         "source": "tsetmc-live-collector",

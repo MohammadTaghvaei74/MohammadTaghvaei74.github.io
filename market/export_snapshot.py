@@ -11,10 +11,10 @@ from datetime import datetime
 
 try:
     from .queue_data import build_queue_rows
-    from .publish_snapshot import attach_history_metrics
+    from .publish_snapshot import attach_history_metrics, build_money_behind, build_buy_the_dip
 except ImportError:
     from queue_data import build_queue_rows
-    from publish_snapshot import attach_history_metrics
+    from publish_snapshot import attach_history_metrics, build_money_behind, build_buy_the_dip
 from pathlib import Path
 try:
     from .instrument_filters import filter_common_stocks
@@ -22,9 +22,9 @@ except ImportError:
     from instrument_filters import filter_common_stocks
 
 try:
-    from .chart_data import load_daily_chart_rows, load_intraday_chart_rows, load_intraday_queue_rows, load_intraday_queue_count_rows
+    from .chart_data import load_daily_chart_rows, load_intraday_chart_rows, load_intraday_queue_rows, load_intraday_queue_count_rows, load_intraday_turnover_rows
 except ImportError:
-    from chart_data import load_daily_chart_rows, load_intraday_chart_rows, load_intraday_queue_rows, load_intraday_queue_count_rows
+    from chart_data import load_daily_chart_rows, load_intraday_chart_rows, load_intraday_queue_rows, load_intraday_queue_count_rows, load_intraday_turnover_rows
 try:
     from .tsetmc_enrichment import enrich_stocks
     from .comprehensive_table import build_comprehensive_rows
@@ -134,7 +134,10 @@ def export(db_path: str, output_path: str) -> None:
     daily = load_daily_chart_rows(conn)
     intraday = load_intraday_chart_rows(conn, latest[:10])
     queue_intraday = load_intraday_queue_rows(conn, latest[:10], "09:15")
-    queue_count_intraday = load_intraday_queue_count_rows(conn, latest[:10], "09:15")
+    queue_count_intraday = load_intraday_queue_count_rows(conn, latest[:10], "09:00")
+    turnover_intraday = load_intraday_turnover_rows(conn, latest[:10], "09:00")
+    money_behind = build_money_behind(conn, stocks, latest)
+    buy_the_dip = build_buy_the_dip(conn, latest)
     payload = {
         "schema_version": 1,
         "source": "scores_history.db",
@@ -153,6 +156,9 @@ def export(db_path: str, output_path: str) -> None:
         "intraday": intraday,
         "queue_intraday": queue_intraday,
         "queue_count_intraday": queue_count_intraday,
+        "turnover_intraday": turnover_intraday,
+        "money_behind": money_behind,
+        "buy_the_dip": buy_the_dip,
         "options": {
             "status": "connecting",
             "message": "داده معتبر آپشن بعد از نهایی شدن قرارداد داده اضافه می‌شود.",

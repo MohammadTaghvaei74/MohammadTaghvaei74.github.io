@@ -182,3 +182,30 @@ def test_history_preserves_upstream_raw_scores_not_stale_v2_payloads(tmp_path):
     assert history['excluded_raw_days'] == ['2026-10-15']
     assert history['coverage'][0]['valid_snapshot_count'] == 4
     assert history['coverage'][1]['included'] is False
+
+
+def test_money_behind_freezes_prior_candidates_and_emits_only_morning_queue_crossings(tmp_path):
+    conn = make_scores_db(tmp_path / 'money.db')
+    conn.row_factory = sqlite3.Row
+    conn.executemany('INSERT INTO v2_days VALUES (?,?,?,?)', [
+        ('2026-10-13', 100.0, 'verified', 1),
+        ('2026-10-14', 100.0, 'verified', 1),
+    ])
+    conn.executemany('INSERT INTO stock_snapshots(timestamp,valid,symbol,score,trade_value_toman,buy_queue_value_toman,trade_volume,trading_date) VALUES (?,?,?,?,?,?,?,?)', [
+        ('2026-10-13T12:00:00', 1, 'AAA', 1.0, 10.0, 0.0, 1.0, '2026-10-13'),
+        ('2026-10-14T12:00:00', 1, 'AAA', 1.0, 10.0, 0.0, 1.0, '2026-10-14'),
+        ('2026-10-15T12:00:00', 1, 'AAA', 4.0, 30.0, 0.0, 1.0, '2026-10-15'),
+        ('2026-10-16T09:01:00', 1, 'AAA', 4.5, 5.0, 0.0, 1.0, '2026-10-16'),
+        ('2026-10-16T09:05:00', 1, 'AAA', 5.5, 6.0, 20.0, 1.0, '2026-10-16'),
+        ('2026-10-16T09:10:00', 1, 'AAA', 6.0, 7.0, 20.0, 1.0, '2026-10-16'),
+    ])
+    conn.commit()
+    result = publisher.build_money_behind(conn, [{'symbol': 'AAA', 'score': 6.0}], '2026-10-16T09:10:00')
+    assert result['candidate_count'] == 1
+    assert result['status'] == 'active'
+    assert result['signals'][0]['symbol'] == 'AAA'
+    assert result['signals'][0]['queue_started_at'].endswith('09:05:00')
+    publisher.persist_money_behind(conn, result, '2026-10-16')
+    assert conn.execute('SELECT COUNT(*) FROM money_behind_candidates').fetchone()[0] == 1
+    assert tuple(conn.execute('SELECT symbol,queue_started_at FROM money_behind_signals').fetchone()) == ('AAA', '2026-10-16T09:05:00')
+    conn.close()

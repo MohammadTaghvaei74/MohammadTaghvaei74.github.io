@@ -357,8 +357,10 @@
     const headlineButton = $("#headlinePreset");
     const downloadButton = $("#downloadComprehensiveXlsx");
     const fundsButton = $("#downloadFundsXlsx");
-    if (clearButton && !clearButton.dataset.bound) clearButton.addEventListener("click", () => { document.querySelectorAll(".table-tools input").forEach((input) => { input.value = ""; }); if (table) { table._headlineActive = null; applyTableFilter(table); } toggleLotColumn(false); if (headlineButton) headlineButton.removeAttribute("aria-pressed"); });
-    if (headlineButton && !headlineButton.dataset.bound) headlineButton.addEventListener("click", () => { if (!table) return; table._headlineActive = table._headlineActive ? null : (row) => { const value = (index) => { const parsed = sortValue(row.cells[index] && row.cells[index].textContent); return parsed.type === "number" ? parsed.value : null; }; const score = value(2), marketPositionValue = value(4), average = value(6), queue = value(8), legalSell = value(12); return score !== null && score > 4 && score < 7 && marketPositionValue !== null && marketPositionValue < 20 && average !== null && average > 30 && queue !== null && queue > 30 && legalSell !== null && legalSell > 30; }; toggleLotColumn(Boolean(table._headlineActive)); applyTableFilter(table); headlineButton.setAttribute("aria-pressed", String(Boolean(table._headlineActive))); });
+    const clearTableFilters = (target) => { (target && target._overviewFilters || []).forEach((filter) => { filter.slots.slice(1).forEach((slot) => slot.input.closest(".table-filter-slot")?.remove()); filter.slots = filter.slots.slice(0, 1); filter.slots.forEach((slot) => { slot.input.value = ""; slot.operator.value = ">"; }); }); applyTableFilter(target); };
+    const setPresetFilter = (target, column, operator, value, extra = false) => { const filter = target._overviewFilters[column]; if (!filter) return; const slot = extra ? filter.addSlot(operator, value) : filter.slots[0]; slot.operator.value = operator; slot.input.value = value; };
+    if (clearButton && !clearButton.dataset.bound) clearButton.addEventListener("click", () => { clearTableFilters(table); toggleLotColumn(false); if (headlineButton) headlineButton.removeAttribute("aria-pressed"); });
+    if (headlineButton && !headlineButton.dataset.bound) headlineButton.addEventListener("click", () => { if (!table) return; const active = headlineButton.getAttribute("aria-pressed") === "true"; if (active) { clearTableFilters(table); toggleLotColumn(false); headlineButton.setAttribute("aria-pressed", "false"); return; } clearTableFilters(table); setPresetFilter(table, 2, ">", "4"); setPresetFilter(table, 2, "<", "7", true); setPresetFilter(table, 4, "<", "20"); setPresetFilter(table, 6, ">", "30"); setPresetFilter(table, 8, ">", "30"); setPresetFilter(table, 12, ">", "30"); toggleLotColumn(true); applyTableFilter(table); headlineButton.setAttribute("aria-pressed", "true"); });
     if (downloadButton && !downloadButton.dataset.bound) downloadButton.addEventListener("click", () => { const rows = marketStocks(currentData || {}).map((row) => [row.symbol,row.industry,row.score,row.score_10d_total,row.score_position_pct,row.industry_position_pct,row.avg15_trade_value_toman,row.last_pct,row.buy_queue_value_toman,unitlessMillion(row.buy_per_capita_toman),row.buyer_power,row.legal_buy_pct,row.legal_sell_pct]); downloadTableXls("جدول-جامع-بازار.xls", ["نماد","صنعت","امتیاز","مجموع امتیاز ۱۰ روز اخیر","جایگاه بازار","جایگاه در صنعت","میانگین ارزش","اختلاف آخرین و پایانی","صف","س خرید","قدرت","خ حقوقی","ف حقوقی"], rows); });
     if (fundsButton && !fundsButton.dataset.bound) fundsButton.addEventListener("click", () => { const rows = [...document.querySelectorAll("#fundRows tr")].filter((row) => row.cells.length >= 8).map((row) => [...row.cells].map((cell) => cell.textContent.trim())); downloadTableXls("صندوق‌های-سهامی.xls", ["رتبه","صندوق","حباب","میانگین ارزش روزانه","امتیاز پرتفو","امتیاز تابلو","اختلاف","آخرین به‌روزرسانی پرتفو"], rows); });
     [clearButton, headlineButton, downloadButton, fundsButton].filter(Boolean).forEach((button) => { button.dataset.bound = "true"; });
@@ -380,10 +382,23 @@
     loading = true;
     setState("در حال دریافت", "loading");
     try {
-      const data = core.validateSnapshot(await fetchJson(`../data/market.json?ts=${Date.now()}`));
+      const [marketPayload, comprehensivePayload] = await Promise.all([
+        fetchJson(`../data/market.json?ts=${Date.now()}`),
+        fetchJson(`../data/comprehensive.json?ts=${Date.now()}`).catch(() => null),
+      ]);
+      const market = core.validateSnapshot(marketPayload);
+      const comprehensiveRows = comprehensivePayload && Array.isArray(comprehensivePayload.rows) ? comprehensivePayload.rows : [];
+      const comprehensiveByKey = new Map(comprehensiveRows.flatMap((row) => [[`symbol:${row.symbol}`, row], [`instrument:${row.instrument}`, row]]));
+      const mergedStocks = (Array.isArray(market.stocks) ? market.stocks : []).map((row) => {
+        const source = comprehensiveByKey.get(`symbol:${row.symbol}`) || comprehensiveByKey.get(`instrument:${row.instrument}`) || {};
+        const merged = {...source, ...row};
+        Object.keys(source).forEach((key) => { if (merged[key] === null || merged[key] === undefined || merged[key] === "") merged[key] = source[key]; });
+        return merged;
+      });
+      const data = {...market, stocks: mergedStocks, comprehensive_stocks: comprehensiveRows, comprehensive_meta: comprehensivePayload && comprehensivePayload.meta};
       render(data, data.options);
-      try { renderFundsPayload(await fetchJson(`../data/funds.json?ts=${Date.now()}`)); } catch (fundError) { renderFundsPayload(data.fund_report); console.warn(fundError); }
-      try { renderParity(data, await fetchJson(`../data/options.json?ts=${Date.now()}`)); } catch (optionsError) { renderParity(data, data.options); console.warn(optionsError); }
+      try { renderFundsPayload(await fetchJson(`../data/funds.json?ts=${Date.now()}`)); enhanceTables(); } catch (fundError) { renderFundsPayload(data.fund_report); enhanceTables(); console.warn(fundError); }
+      try { renderParity(data, await fetchJson(`../data/options.json?ts=${Date.now()}`)); enhanceTables(); } catch (optionsError) { renderParity(data, data.options); enhanceTables(); console.warn(optionsError); }
       if (showToastMessage) showToast("نمای کلی ۲ به‌روزرسانی شد");
     } catch (error) {
       setState(currentData ? "داده قدیمی" : "دریافت ناموفق", "stale");

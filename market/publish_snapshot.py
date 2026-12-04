@@ -118,6 +118,185 @@ def load_queue_intraday(conn: sqlite3.Connection, trading_date: str, available: 
     return output
 
 
+def build_money_behind(conn: sqlite3.Connection, current_rows: list[dict], current_timestamp: str) -> dict:
+    """Build the two-session «پول پشتشه» candidate and signal contract."""
+    available = {row[1] for row in conn.execute("PRAGMA table_info(stock_snapshots)")}
+    required = {"symbol", "trading_date", "timestamp", "valid", "score", "trade_value_toman", "buy_queue_value_toman"}
+    empty = {"status": "unavailable", "candidate_count": 0, "candidates": [], "signals": []}
+    if not required.issubset(available) or not current_timestamp:
+        return empty
+    current_day = str(current_timestamp)[:10]
+    previous = conn.execute("SELECT MAX(trading_date) FROM stock_snapshots WHERE valid=1 AND trading_date < ?", (current_day,)).fetchone()[0]
+    if not previous:
+        return {**empty, "status": "waiting"}
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "v2_days" not in tables:
+        return empty
+    complete_days = [row[0] for row in conn.execute("SELECT day FROM v2_days WHERE complete=1 AND day < ? ORDER BY day DESC LIMIT 15", (previous,))]
+    if not complete_days:
+        return {**empty, "status": "waiting"}
+    marks = ",".join("?" for _ in complete_days)
+    averages = {row[0]: row[1] for row in conn.execute(
+        f"SELECT symbol, AVG(trade_value_toman) FROM (SELECT symbol, trade_value_toman, ROW_NUMBER() OVER (PARTITION BY symbol, trading_date ORDER BY timestamp DESC) AS rn FROM stock_snapshots WHERE valid=1 AND trade_volume>0 AND trading_date IN ({marks})) WHERE rn=1 GROUP BY symbol", complete_days
+    )}
+    prior_rows = conn.execute("SELECT * FROM stock_snapshots WHERE trading_date=? AND valid=1 ORDER BY timestamp DESC", (previous,)).fetchall()
+    prior = {}
+    for raw in prior_rows:
+        item = dict(raw)
+        prior.setdefault(str(item.get("symbol") or ""), item)
+    candidates = []
+    for symbol, row in prior.items():
+        try:
+            qualifies = float(row.get("score")) > 3 and float(row.get("trade_value_toman")) > 2 * float(averages.get(symbol))
+        except (TypeError, ValueError):
+            qualifies = False
+        if qualifies:
+            candidates.append({"symbol": symbol, "prior_score": row.get("score"), "prior_trade_value_toman": row.get("trade_value_toman"), "avg15_trade_value_toman": averages.get(symbol)})
+    candidates.sort(key=lambda row: row["symbol"])
+    if not candidates:
+        return {"status": "waiting", "candidate_count": 0, "candidates": [], "signals": []}
+    symbols = sorted(row["symbol"] for row in candidates)
+    marks = ",".join("?" for _ in symbols)
+    morning = conn.execute(
+        f"SELECT symbol,timestamp,buy_queue_value_toman FROM stock_snapshots WHERE trading_date=? AND valid=1 AND timestamp>=? AND timestamp<? AND symbol IN ({marks}) ORDER BY symbol,timestamp",
+        (current_day, f"{current_day}T09:00:00", f"{current_day}T09:20:00", *symbols)
+    ).fetchall()
+    signal_time, previous_queue = {}, {}
+    for symbol_raw, timestamp, queue_raw in morning:
+        symbol = str(symbol_raw)
+        try:
+            queue = float(queue_raw or 0)
+        except (TypeError, ValueError):
+            queue = 0
+        if queue > 0 and previous_queue.get(symbol, 0) <= 0 and symbol not in signal_time:
+            signal_time[symbol] = str(timestamp)
+        previous_queue[symbol] = queue
+    rankable = [row for row in current_rows if row.get("symbol") and row.get("score") is not None]
+    rankable.sort(key=lambda row: (-float(row.get("score") or -1e99), str(row.get("symbol"))))
+    ranks = {str(row["symbol"]): (index + 1, len(rankable)) for index, row in enumerate(rankable)}
+    latest = {str(row.get("symbol")): row for row in current_rows}
+    signals = []
+    for symbol, started_at in sorted(signal_time.items()):
+        row, position = latest.get(symbol, {}), ranks.get(symbol)
+        signals.append({"symbol": symbol, "queue_started_at": started_at, "score": row.get("score"), "score_rank": position[0] if position else None, "score_rank_total": position[1] if position else None, "score_position_pct": round(position[0] / position[1] * 100) if position else None})
+    status = "closed" if str(current_timestamp) >= f"{current_day}T09:20:00" else "active"
+    return {"status": status, "candidate_count": len(candidates), "candidates": candidates, "signals": signals}
+
+
+def persist_money_behind(conn: sqlite3.Connection, payload: dict, current_day: str) -> None:
+    """Freeze the initial list and retain morning signals in the source DB."""
+    if not current_day or not isinstance(payload, dict):
+        return
+    has_snapshots = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_snapshots'"
+    ).fetchone()
+    if not has_snapshots:
+        return
+    candidate_day = conn.execute(
+        "SELECT MAX(trading_date) FROM stock_snapshots WHERE valid=1 AND trading_date < ?", (current_day,)
+    ).fetchone()[0]
+    if not candidate_day:
+        return
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS money_behind_candidates(
+            candidate_day TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            prior_score REAL,
+            prior_trade_value_toman REAL,
+            avg15_trade_value_toman REAL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(candidate_day, symbol)
+        );
+        CREATE TABLE IF NOT EXISTS money_behind_signals(
+            trading_date TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            queue_started_at TEXT NOT NULL,
+            score REAL,
+            score_rank INTEGER,
+            score_rank_total INTEGER,
+            score_position_pct REAL,
+            recorded_at TEXT NOT NULL,
+            PRIMARY KEY(trading_date, symbol)
+        );
+    """)
+    now = datetime.now(TEHRAN).isoformat()
+    conn.executemany(
+        "INSERT OR IGNORE INTO money_behind_candidates VALUES (?,?,?,?,?,?)",
+        [(candidate_day, row.get("symbol"), row.get("prior_score"), row.get("prior_trade_value_toman"), row.get("avg15_trade_value_toman"), now) for row in payload.get("candidates", []) if row.get("symbol")]
+    )
+    conn.executemany(
+        "INSERT OR REPLACE INTO money_behind_signals VALUES (?,?,?,?,?,?,?,?)",
+        [(current_day, row.get("symbol"), row.get("queue_started_at"), row.get("score"), row.get("score_rank"), row.get("score_rank_total"), row.get("score_position_pct"), now) for row in payload.get("signals", []) if row.get("symbol") and row.get("queue_started_at")]
+    )
+    conn.commit()
+
+
+def build_buy_the_dip(conn: sqlite3.Connection, current_timestamp: str) -> dict:
+    """Build the «پایینشو بخر» two-stage opening/fade signal."""
+    empty = {"status": "unavailable", "anchor_time": None, "rows": []}
+    if not current_timestamp:
+        return empty
+    available = {row[1] for row in conn.execute("PRAGMA table_info(stock_snapshots)")}
+    required = {"symbol", "trading_date", "timestamp", "valid", "score", "last_price"}
+    if not required.issubset(available):
+        return empty
+    day = str(current_timestamp)[:10]
+    previous = conn.execute("SELECT MAX(trading_date) FROM stock_snapshots WHERE valid=1 AND trading_date < ?", (day,)).fetchone()[0]
+    if not previous:
+        return {**empty, "status": "waiting"}
+    columns = ["symbol", "timestamp", "score", "last_price"]
+    for candidate in ("close_price", "yesterday_price", "upper_price", "max_price", "price_limit"):
+        if candidate in available:
+            columns.append(candidate)
+    anchor_rows = conn.execute(
+        f"SELECT {','.join(columns)} FROM stock_snapshots WHERE trading_date=? AND valid=1 AND timestamp<=? AND score>5 ORDER BY symbol,timestamp DESC",
+        (previous, f"{previous}T12:20:00+03:30"),
+    ).fetchall()
+    anchors = {}
+    for raw in anchor_rows:
+        anchors.setdefault(str(raw["symbol"]), dict(raw))
+    if not anchors:
+        return {"status": "waiting", "anchor_time": f"{previous}T12:20:00+03:30", "rows": []}
+    symbols = sorted(anchors)
+    marks = ",".join("?" for _ in symbols)
+    current_rows = conn.execute(
+        f"SELECT {','.join(columns)} FROM stock_snapshots WHERE trading_date=? AND valid=1 AND timestamp>=? AND timestamp<? AND symbol IN ({marks}) ORDER BY symbol,timestamp",
+        (day, f"{day}T08:45:00+03:30", f"{day}T09:30:00+03:30", *symbols),
+    ).fetchall()
+    by_symbol = {}
+    for raw in current_rows:
+        by_symbol.setdefault(str(raw["symbol"]), []).append(dict(raw))
+
+    def number(row, field):
+        try:
+            value = float(row.get(field))
+            return value if math.isfinite(value) else None
+        except (TypeError, ValueError):
+            return None
+
+    output = []
+    for symbol in symbols:
+        anchor = anchors[symbol]
+        base = number(anchor, "close_price") or number(anchor, "last_price")
+        if base is None or base <= 0:
+            continue
+        observations = by_symbol.get(symbol, [])
+        preopen = [row for row in observations if str(row.get("timestamp", "")) < f"{day}T09:00:00+03:30"]
+        opening = preopen[-1] if preopen else None
+        if opening:
+            match = number(opening, "last_price")
+            explicit_limit = next((number(opening, field) for field in ("upper_price", "max_price", "price_limit") if field in opening and number(opening, field) is not None), None)
+            limit = explicit_limit if explicit_limit is not None else base * 1.05
+            if match is not None and match < limit:
+                output.append({"symbol": symbol, "signal": "opening_below_limit", "prior_score": number(anchor, "score"), "matched_price": match, "prior_close_price": base, "match_pct": (match - base) / base * 100, "limit_up_price": limit, "limit_source": "source" if explicit_limit is not None else "calculated_5pct", "observed_at": opening.get("timestamp")})
+                continue
+        fade = next((row for row in observations if str(row.get("timestamp", "")) >= f"{day}T09:00:00+03:30" and number(row, "score") is not None and number(row, "score") < 3.5), None)
+        if fade:
+            price = number(fade, "last_price")
+            output.append({"symbol": symbol, "signal": "buy_queue_fading", "prior_score": number(anchor, "score"), "current_score": number(fade, "score"), "matched_price": price, "prior_close_price": base, "match_pct": None if price is None else (price - base) / base * 100, "observed_at": fade.get("timestamp")})
+    return {"status": "active" if str(current_timestamp) < f"{day}T09:30:00+03:30" else "closed", "anchor_time": f"{previous}T12:20:00+03:30", "rows": output}
+
+
 def attach_history_metrics(conn: sqlite3.Connection, rows: list[dict[str, object]], before_day: str) -> None:
     """Publish ten-day score totals and current industry positions explicitly."""
     days = [row[0] for row in conn.execute(
@@ -242,6 +421,8 @@ def build_market(conn: sqlite3.Connection) -> dict:
     placeholders = ",".join("?" for _ in selected_industries)
     industries = aggregate_industries(analytical, selected_industries, limit=6)
     daily = load_daily_chart_rows(conn)
+    money_behind = build_money_behind(conn, analytical, latest)
+    buy_the_dip = build_buy_the_dip(conn, latest)
     return {
         "schema_version": 1,
         "source": "scores_history.db",
@@ -255,6 +436,8 @@ def build_market(conn: sqlite3.Connection) -> dict:
         "industries": industries,
         "daily": daily,
         "queue_intraday": queue_intraday,
+        "money_behind": money_behind,
+        "buy_the_dip": buy_the_dip,
         "options": {"status": "connecting", "message": "داده معتبر آپشن بعد از نهایی شدن قرارداد داده اضافه می‌شود."},
     }
 
@@ -504,6 +687,8 @@ def main() -> None:
         market = build_market(conn)
         history = build_history(conn)
         candles = build_candles(conn)
+    with sqlite3.connect(DB, timeout=30) as writable_conn:
+        persist_money_behind(writable_conn, market.get("money_behind", {}), str(market.get("generated_at", ""))[:10])
     turnover_rows = {
         item.get("symbol"): {"avg_trade_value_toman": item.get("avg15_trade_value_toman"), "day_count": 15}
         for item in market.get("stocks", [])
