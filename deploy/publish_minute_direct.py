@@ -240,7 +240,7 @@ def in_window(now: datetime) -> bool:
 def incremental_queue_counts(conn, day, previous, loader):
     by_minute = {str(row.get("timestamp", ""))[:16]: row for row in (previous or [])
                  if isinstance(row, dict) and str(row.get("timestamp", ""))[:10] == day}
-    start = max(by_minute)[11:16] if by_minute else "09:15"
+    start = max(by_minute)[11:16] if by_minute else "09:00"
     for row in loader(conn, day, start):
         by_minute[str(row["timestamp"])[:16]] = row
     return [by_minute[key] for key in sorted(by_minute)]
@@ -291,11 +291,12 @@ def main() -> int:
     # dashboard chart. Rebuild it from the same read-only scores database at
     # the publication boundary, so the live origin cannot publish a valid
     # snapshot with an empty queue_intraday array.
-    from market.chart_data import load_intraday_queue_rows, load_intraday_queue_count_rows
+    from market.chart_data import load_intraday_queue_rows, load_intraday_queue_count_rows, load_intraday_turnover_rows
     with sqlite3.connect(DB_PATH) as chart_conn:
         queue_day = observed.date().isoformat()
-        queue_rows = load_intraday_queue_rows(chart_conn, queue_day, "09:15")
+        queue_rows = load_intraday_queue_rows(chart_conn, queue_day, "09:00")
         queue_count_rows = incremental_queue_counts(chart_conn, queue_day, old.get("queue_count_intraday"), load_intraday_queue_count_rows)
+        turnover_rows = load_intraday_turnover_rows(chart_conn, queue_day, "09:00")
         source_queue_count = chart_conn.execute(
             "SELECT COUNT(*) FROM market_snapshots WHERE substr(timestamp,1,10)=? AND substr(timestamp,12,5)>=?",
             (queue_day, "09:15"),
@@ -321,6 +322,11 @@ def main() -> int:
     else:
         previous_count = old.get("queue_count_intraday")
         market["queue_count_intraday"] = previous_count if isinstance(previous_count, list) else []
+    if turnover_rows:
+        market["turnover_intraday"] = turnover_rows
+    else:
+        previous_turnover = old.get("turnover_intraday")
+        market["turnover_intraday"] = previous_turnover if isinstance(previous_turnover, list) else []
     market["published_at"] = now.isoformat()
     market["publisher"] = "vps-direct-origin"
     market["source_age_seconds"] = round(age, 3)
@@ -385,6 +391,11 @@ def main() -> int:
     from market.industry_table import build_industry_table
     with sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True) as industry_conn:
         market["industry_table"] = build_industry_table(stocks, generated, industry_conn)
+    with sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True) as money_conn:
+        money_conn.row_factory = sqlite3.Row
+        market["money_behind"] = p.build_money_behind(money_conn, stocks, generated)
+    with sqlite3.connect(DB_PATH, timeout=30) as money_write_conn:
+        p.persist_money_behind(money_write_conn, market["money_behind"], generated[:10])
     comprehensive = {
         "schema_version": 2,
         "source": "tsetmc-live-collector",

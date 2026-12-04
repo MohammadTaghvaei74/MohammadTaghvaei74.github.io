@@ -203,6 +203,38 @@ def load_intraday_queue_rows(
     ]
 
 
+def load_intraday_turnover_rows(
+    conn: sqlite3.Connection,
+    trading_date: str,
+    start_time: str = "09:00",
+) -> list[dict[str, Any]]:
+    """Load minute-level cumulative turnover split into shares and leveraged funds."""
+    available = {row[1] for row in conn.execute("PRAGMA table_info(market_snapshots)")}
+    candidates = (
+        ("stocks_turnover_hmt", "leveraged_turnover_hmt", 1.0),
+        ("stocks_turnover_toman", "leveraged_turnover_toman", 1e-12),
+    )
+    selected = next((item for item in candidates if item[0] in available and item[1] in available), None)
+    if selected is None or "timestamp" not in available:
+        return []
+    stocks_column, leveraged_column, scale = selected
+    rows = conn.execute(
+        f"SELECT timestamp,{stocks_column},{leveraged_column} FROM market_snapshots "
+        "WHERE substr(timestamp,1,10)=? AND substr(timestamp,12,5)>=? ORDER BY timestamp",
+        (trading_date, start_time),
+    )
+    by_minute: dict[str, dict[str, Any]] = {}
+    for timestamp, stocks, leveraged in rows:
+        minute = str(timestamp)[:16]
+        by_minute[minute] = {
+            "timestamp": str(timestamp),
+            "time": str(timestamp)[11:16],
+            "stocks_turnover_hmt": None if stocks is None else float(stocks) * scale,
+            "leveraged_turnover_hmt": None if leveraged is None else float(leveraged) * scale,
+        }
+    return [by_minute[key] for key in sorted(by_minute)]
+
+
 def load_intraday_queue_count_rows(
     conn: sqlite3.Connection,
     trading_date: str,
@@ -235,5 +267,5 @@ def load_intraday_queue_count_rows(
 __all__ = [
     "LEADER_SYMBOLS", "daily_median_fields", "load_daily_chart_rows",
     "load_intraday_chart_rows", "load_intraday_queue_rows",
-    "load_intraday_queue_count_rows",
+    "load_intraday_queue_count_rows", "load_intraday_turnover_rows",
 ]
