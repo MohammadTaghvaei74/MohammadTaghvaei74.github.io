@@ -216,7 +216,40 @@ def load_intraday_turnover_rows(
     )
     selected = next((item for item in candidates if item[0] in available and item[1] in available), None)
     if selected is None or "timestamp" not in available:
-        return []
+        # Older scores databases do not have aggregate turnover columns. Build
+        # the same contract from the persisted per-symbol snapshots instead of
+        # publishing an empty chart. The leveraged table is kept separate so
+        # ordinary shares and leveraged funds cannot be double-counted.
+        stock_columns = {row[1] for row in conn.execute("PRAGMA table_info(stock_snapshots)")}
+        if not {"timestamp", "symbol", "trade_value_toman", "valid"}.issubset(stock_columns):
+            return []
+        ordinary_rows = conn.execute(
+            "SELECT timestamp,symbol,trade_value_toman FROM stock_snapshots "
+            "WHERE trading_date=? AND valid=1 AND substr(timestamp,12,5)>=? ORDER BY timestamp, rowid",
+            (trading_date, start_time),
+        ).fetchall()
+        leveraged_rows: list[tuple[Any, Any, Any]] = []
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='leveraged_snapshots'").fetchone():
+            leveraged_rows = conn.execute(
+                "SELECT timestamp,symbol,trade_value_toman FROM leveraged_snapshots "
+                "WHERE trading_date=? AND valid=1 AND substr(timestamp,12,5)>=? ORDER BY timestamp, rowid",
+                (trading_date, start_time),
+            ).fetchall()
+        ordinary_by_minute: dict[str, dict[str, float]] = {}
+        leveraged_by_minute: dict[str, dict[str, float]] = {}
+        for timestamp, symbol, value in ordinary_rows:
+            if _finite(value) is not None:
+                ordinary_by_minute.setdefault(str(timestamp)[:16], {})[str(symbol)] = float(value)
+        for timestamp, symbol, value in leveraged_rows:
+            if _finite(value) is not None:
+                leveraged_by_minute.setdefault(str(timestamp)[:16], {})[str(symbol)] = float(value)
+        minutes = sorted(set(ordinary_by_minute) | set(leveraged_by_minute))
+        return [{
+            "timestamp": f"{minute}:00",
+            "time": minute[11:16],
+            "stocks_turnover_hmt": sum(value for symbol, value in ordinary_by_minute.get(minute, {}).items() if symbol not in leveraged_by_minute.get(minute, {})) / 1e12,
+            "leveraged_turnover_hmt": sum(leveraged_by_minute.get(minute, {}).values()) / 1e12,
+        } for minute in minutes]
     stocks_column, leveraged_column, scale = selected
     rows = conn.execute(
         f"SELECT timestamp,{stocks_column},{leveraged_column} FROM market_snapshots "

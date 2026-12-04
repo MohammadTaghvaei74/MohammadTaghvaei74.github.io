@@ -201,7 +201,7 @@ def refresh_fund_report(root: Path) -> dict:
     print(f"FUND_TSE_ENRICH matched={enriched}", flush=True)
     record_and_attach(rows, datetime.now(TEHRAN))
 
-    rows = [r for r in rows if _number(r.get("portfolio_score")) and _number(r.get("board_score"))]
+    rows = [r for r in rows if _number(r.get("portfolio_score")) is not None and _number(r.get("board_score")) is not None]
     for row in rows:
         row["score_diff"] = float(row["portfolio_score"]) - float(row["board_score"])
     rows.sort(key=lambda row: row.get("score_diff", -999), reverse=True)
@@ -253,6 +253,16 @@ def publication_metadata(observed, published):
 
 def main() -> int:
     now = datetime.now(TEHRAN)
+    # Refresh the fund report once per Tehran day so board/bubble values do not
+    # remain pinned to an old monthly report between market publications.
+    fund_path = SITE / "market/data/funds.json"
+    existing_funds = read_object(fund_path) if fund_path.exists() else {}
+    fund_generated = parse_time(str(existing_funds.get("generated_at"))) if existing_funds.get("generated_at") else None
+    if fund_generated is None or fund_generated.date() != now.date():
+        try:
+            refresh_fund_report(SITE)
+        except Exception as fund_error:
+            print(f"FUND_REPORT_REFRESH_UNAVAILABLE {fund_error}", flush=True)
     # Refresh completed history even after close or when the live timestamp
     # is unchanged. This must never restamp the live source or its health.
     from market.daily_turnover import load_completed_daily, attach_completed_daily
@@ -299,7 +309,7 @@ def main() -> int:
         turnover_rows = load_intraday_turnover_rows(chart_conn, queue_day, "09:00")
         source_queue_count = chart_conn.execute(
             "SELECT COUNT(*) FROM market_snapshots WHERE substr(timestamp,1,10)=? AND substr(timestamp,12,5)>=?",
-            (queue_day, "09:15"),
+            (queue_day, "09:00"),
         ).fetchone()[0]
     # Fail closed: never replace a valid chart with an empty array when the
     # source database proves that today's queue snapshots exist.
@@ -331,7 +341,8 @@ def main() -> int:
     market["publisher"] = "vps-direct-origin"
     market["source_age_seconds"] = round(age, 3)
     # Fund-report enrichment is optional and must not block minute publishing.
-    market["fund_report"] = old.get("fund_report", {})
+    latest_funds = read_object(fund_path) if fund_path.exists() else old.get("fund_report", {})
+    market["fund_report"] = latest_funds
 
     for key in ("options", "portfolio_special"):
         if key in old:
@@ -340,10 +351,10 @@ def main() -> int:
     # comprehensive_stocks while the lightweight stocks list omits it.
     # Merge the validated industry mapping before publishing; otherwise the
     # industries page receives a valid-looking snapshot with zero groups.
-    comprehensive_rows = payload.get("comprehensive_stocks")
+    handoff_comprehensive_rows = payload.get("comprehensive_stocks")
     by_key = {}
-    if isinstance(comprehensive_rows, list):
-        for row in comprehensive_rows:
+    if isinstance(handoff_comprehensive_rows, list):
+        for row in handoff_comprehensive_rows:
             if not isinstance(row, dict):
                 continue
             for key in ("symbol", "instrument"):
