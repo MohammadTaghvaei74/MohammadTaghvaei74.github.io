@@ -14,6 +14,22 @@
   const signed = (value, digits = 1) => core.formatSigned(value, digits);
   const integer = (value) => core.formatInteger(value);
   const sourceAge = (value) => { const parsed = Date.parse(value || ""); return Number.isFinite(parsed) ? Math.max(0, Date.now() - parsed) : null; };
+  const marketStocks = (data) => (Array.isArray(data.stocks) ? data.stocks : []).filter((row) => row && row.eligible_market_stock !== false && !core.isBaseMarket(row));
+  const unitlessMillion = (value) => { const parsed = numeric(value); return parsed === null ? "—" : core.formatInteger(parsed / 1e6); };
+  const marketPosition = (rank, total) => { const r = numeric(rank), n = numeric(total); return r === null || n === null || n <= 0 ? "—" : core.faDigits(Math.max(1, Math.ceil((r / n) * 100))); };
+  const median = (values) => { const clean = values.map(numeric).filter((value) => value !== null).sort((a, b) => a - b); if (!clean.length) return null; const middle = Math.floor(clean.length / 2); return clean.length % 2 ? clean[middle] : (clean[middle - 1] + clean[middle]) / 2; };
+  const setUpdate = (selector, timestamp) => setText(selector, `آخرین به‌روزرسانی: ${core.formatDate(timestamp, true)}`);
+  const latestTimestamp = (rows, fallback) => { const stamps = (Array.isArray(rows) ? rows : []).map((row) => row && (row.timestamp || row.time)).filter(Boolean); return stamps.length ? stamps[stamps.length - 1] : fallback; };
+  const safeFileText = (value) => String(value === null || value === undefined ? "" : value).replace(/[&<>"']/g, (character) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[character]));
+  function downloadTableXls(filename, headers, rows) {
+    if (!rows.length) return;
+    const html = `<html dir="rtl"><meta charset="utf-8"><table><thead><tr>${headers.map((header) => `<th>${safeFileText(header)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${headers.map((_, index) => `<td>${safeFileText(row[index])}</td>`).join("")}</tr>`).join("")}</tbody></table></html>`;
+    const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob(["\ufeff", html], {type: "application/vnd.ms-excel;charset=utf-8"})); link.download = filename; link.click(); window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  function sessionMinutes() { const result = []; for (let minute = 9 * 60; minute <= 12 * 60 + 30; minute += 1) result.push(`${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`); return result; }
+  function alignMinuteRows(rows) { const byTime = new Map((Array.isArray(rows) ? rows : []).map((row) => [String(row.time || row.timestamp || "").slice(0, 5), row])); return sessionMinutes().map((time) => byTime.has(time) ? byTime.get(time) : {time}); }
+  function renderMissingChart(svg, message) { if (svg) svg.innerHTML = `<text class="chart-empty" x="380" y="160" text-anchor="middle">${escapeHtml(message)}</text>`; }
+  function toggleLotColumn(visible) { document.querySelectorAll(".lot-column").forEach((cell) => { cell.hidden = !visible; }); document.querySelectorAll("#comprehensiveRows .lot-cell").forEach((cell) => { cell.hidden = !visible; }); }
 
   function showToast(message) {
     const toast = $("#toast");
@@ -118,7 +134,7 @@
     const path = values => { const clean = values.map(numeric); let result = ""; clean.forEach((value, index) => { if (value === null) return; result += `${result && clean[index - 1] !== null ? "L" : "M"}${x(index).toFixed(1)},${y(value).toFixed(1)} `; }); return result.trim(); };
     const ticks = options.ticks || [min, (min + max) / 2, max];
     const grid = ticks.map(tick => `<line class="${tick === 0 ? "chart-zero" : "chart-grid-line"}" x1="${pad.left}" x2="${width - pad.right}" y1="${y(tick)}" y2="${y(tick)}"/><text class="chart-axis" x="${pad.left - 10}" y="${y(tick) + 4}" text-anchor="end">${escapeHtml(options.formatTick ? options.formatTick(tick) : core.formatNumber(tick, 0))}</text>`).join("");
-    const xLabels = rows.map((row, index) => { const time = String(row.time || row.timestamp || row.trading_date || "").slice(0, 5); return index === 0 || index === rows.length - 1 || /:(00|30)$/.test(time) ? `<text class="chart-axis" x="${x(index)}" y="${height - 9}" text-anchor="middle">${escapeHtml(core.faDigits(time))}</text>` : ""; }).join("");
+    const xLabels = rows.map((row, index) => { const time = String(row.time || row.timestamp || row.trading_date || "").slice(0, 5); const minute = Number(time.slice(-2)); return index === 0 || index === rows.length - 1 || Number.isFinite(minute) && minute % 5 === 0 ? `<text class="chart-axis" x="${x(index)}" y="${height - 9}" text-anchor="middle">${escapeHtml(core.faDigits(time))}</text>` : ""; }).join("");
     const lines = series.map((values, index) => `<path class="chart-path parity-line-${index}" d="${path(values)}" stroke="${colors[index]}"/>`).join("");
     const crosshair = `<line class="chart-crosshair" x1="${x(0)}" x2="${x(0)}" y1="${pad.top}" y2="${height - pad.bottom}" opacity="0"/>`;
     const hitArea = `<rect class="chart-hit-area" x="${pad.left}" y="${pad.top}" width="${width - pad.left - pad.right}" height="${height - pad.top - pad.bottom}" tabindex="0" aria-label="نمایش داده نقطه انتخاب‌شده"/>`;
@@ -134,12 +150,22 @@
     const svg = $("#priceDistributionChart"); if (!svg) return;
     const width = 760, height = 320, pad = {top:18,right:18,bottom:54,left:58};
     const max = Math.max(1, ...rows.map(row => row.count));
-    const y = value => pad.top + (max - value) * (height - pad.top - pad.bottom) / max;
+    const ticks = core.integerNiceTicks(0, max, 4);
+    const axisMax = Math.max(max, ticks[ticks.length - 1] || max);
+    const y = value => pad.top + (axisMax - value) * (height - pad.top - pad.bottom) / axisMax;
     const slot = (width - pad.left - pad.right) / Math.max(rows.length, 1), bar = slot * .66;
-    const ticks = [0, Math.ceil(max / 2), max];
     const grid = ticks.map(tick => `<line class="${tick === 0 ? "chart-zero" : "chart-grid-line"}" x1="${pad.left}" x2="${width - pad.right}" y1="${y(tick)}" y2="${y(tick)}"/><text class="chart-axis" x="${pad.left - 10}" y="${y(tick) + 4}" text-anchor="end">${escapeHtml(core.formatInteger(tick))}</text>`).join("");
-    const bars = rows.map((row, index) => { const x = pad.left + index * slot + (slot - bar) / 2; const top = y(row.count); return `<g class="distribution-bar"><rect x="${x}" y="${top}" width="${bar}" height="${Math.max(1, y(0) - top)}" rx="4"/><text class="chart-axis" x="${x + bar / 2}" y="${height - 26}" text-anchor="middle">${escapeHtml(core.faDigits(row.label))}</text><text class="distribution-count" x="${x + bar / 2}" y="${Math.max(top - 7, 12)}" text-anchor="middle">${escapeHtml(core.formatInteger(row.count))}</text></g>`; }).join("");
+    const bars = rows.map((row, index) => { const x = pad.left + index * slot + (slot - bar) / 2; const top = y(row.count); const color = row.start < 0 ? "var(--coral)" : "var(--mint-deep)"; return `<g class="distribution-bar"><rect x="${x}" y="${top}" width="${bar}" height="${Math.max(1, y(0) - top)}" rx="4" fill="${color}"/><text class="chart-axis" x="${x + bar / 2}" y="${height - 26}" text-anchor="middle">${escapeHtml(core.faDigits(row.label))}</text><text class="distribution-count" x="${x + bar / 2}" y="${Math.max(top - 7, 12)}" text-anchor="middle">${escapeHtml(core.formatInteger(row.count))}</text></g>`; }).join("");
     svg.innerHTML = `${grid}${bars}`;
+  }
+  function renderMoneyBehind(data) {
+    const payload = data.money_behind || {};
+    const rows = Array.isArray(payload.signals) ? payload.signals : [];
+    const target = $("#moneyBehindRows");
+    if (target) target.innerHTML = rows.map((row) => `<tr><td>${escapeHtml(row.symbol)}</td><td>${escapeHtml(core.faDigits(String(row.queue_started_at || "").slice(11, 16) || "—"))}</td><td class="${numeric(row.score) >= 0 ? "positive" : "negative"}">${escapeHtml(signed(row.score, 1))}</td><td>${escapeHtml(row.score_position_pct === null || row.score_position_pct === undefined ? "—" : core.formatPercent(row.score_position_pct, 0))}</td></tr>`).join("") || '<tr><td colspan="4" class="parity-empty">امروز هنوز سیگنال معتبری در بازه ۹:۰۰ تا ۹:۲۰ ثبت نشده است.</td></tr>';
+    const status = payload.status === "closed" ? "بازه صدور سیگنال بسته شد" : payload.status === "active" ? "بازه صدور سیگنال فعال است" : payload.status === "waiting" ? "در انتظار کاندیداهای روز قبل" : "داده کافی برای این بخش موجود نیست";
+    setText("#moneyBehindStatus", status);
+    setText("#moneyBehindCount", `${integer(payload.candidate_count)} کاندیدا · ${integer(rows.length)} سیگنال`);
   }
   function renderParity(data, options) {
     const intraday = Array.isArray(data.intraday) && data.intraday.length ? data.intraday.slice(-80) : (Array.isArray(data.daily) ? data.daily.slice(-80).map(row => ({...row, time: row.trading_date})) : []);
@@ -175,6 +201,44 @@
     setText("#optionsSourceTime", payload.source_at ? `${payload.source || "—"} · ${core.formatDate(payload.source_at)}` : "—");
     const optionRows = $("#optionsRows"); if (optionRows) optionRows.innerHTML = pairs.slice(0,20).map(pair => `<tr><td>${escapeHtml(pair.underlying)}</td><td>${escapeHtml(pair.expiry)}<small>${escapeHtml(integer(pair.dte))} روز</small></td><td>${escapeHtml(core.formatNumber(pair.net_debit_toman, 1))}</td><td class="positive">${escapeHtml(core.formatPercent(pair.monthly_return_pct, 1))}</td></tr>`).join("") || '<tr><td colspan="4" class="parity-empty">جفت واجد شرایطی برای نمایش نیست.</td></tr>';
   }
+  // The compact route intentionally overrides the legacy parity renderer below.
+  // Keeping the old function in place makes rollback easy while this route is reviewed.
+  function renderParity(data, options) {
+    const timestamp = core.sourceTimestamp(data);
+    const sourceIntraday = Array.isArray(data.intraday) ? data.intraday : [];
+    const intraday = sourceIntraday.length ? alignMinuteRows(sourceIntraday) : [];
+    renderLineChart("#intradayChart", intraday, [intraday.map((row) => row.leader_median_score), intraday.map((row) => row.rest_median_score)], ["#e87958", "#8bb8c9"], ["لیدرها", "سایر بازار"], {min:-3,max:3,ticks:[-3,0,3],digits:1});
+    const queueValues = Array.isArray(data.queue_intraday) && data.queue_intraday.length ? alignMinuteRows(data.queue_intraday) : [];
+    renderLineChart("#queueValueChart", queueValues, [queueValues.map((row) => row.buy_value_hmt), queueValues.map((row) => row.sell_value_hmt)], ["#3f735b", "#e87958"], ["صف خرید", "صف فروش"], {min:0,ticks:[0,1,2],digits:0,unit:" همت"});
+    const queueCounts = Array.isArray(data.queue_count_intraday) && data.queue_count_intraday.length ? alignMinuteRows(data.queue_count_intraday) : [];
+    const countMax = Math.max(1, ...queueCounts.flatMap((row) => [numeric(row.buy_queue_count), numeric(row.sell_queue_count)]).filter((value) => value !== null));
+    const countStep = countMax <= 20 ? 5 : countMax <= 100 ? 20 : 50;
+    const countTop = Math.ceil(countMax / countStep) * countStep;
+    renderLineChart("#queueCountChart", queueCounts, [queueCounts.map((row) => row.buy_queue_count), queueCounts.map((row) => row.sell_queue_count)], ["#3f735b", "#e87958"], ["صف خرید", "صف فروش"], {min:0,max:countTop,ticks:[0, Math.round(countTop / 2), countTop],digits:0});
+    const stocks = marketStocks(data);
+    const bins = [-3,-2,-1,0,1,2].map((start) => ({start, end:start + 1, count:0}));
+    stocks.forEach((row) => { const value = numeric(row.last_pct); if (value !== null && value >= -3 && value <= 3) bins[Math.min(5, Math.floor(value + 3))].count += 1; });
+    renderDistributionChart(bins.map((bin) => ({...bin, label:`${bin.start < 0 ? "−" : ""}${Math.abs(bin.start)} تا ${bin.end < 0 ? "−" : ""}${Math.abs(bin.end)}`})));
+    const topQueue = (Array.isArray(data.top_buy_queue) ? data.top_buy_queue : stocks).filter((row) => !core.isBaseMarket(row) && numeric(row.buy_queue_value_toman) > 0).sort((a,b) => numeric(b.buy_queue_value_toman) - numeric(a.buy_queue_value_toman)).slice(0, 20);
+    const queueRows = $("#topBuyQueueRows"); if (queueRows) queueRows.innerHTML = topQueue.map((row) => `<tr><td>${escapeHtml(row.symbol)}</td><td class="${numeric(row.score) >= 0 ? "positive" : "negative"}">${escapeHtml(signed(row.score, 1))}</td><td>${escapeHtml(core.formatQueueBillion(row.buy_queue_value_toman))}</td><td>${escapeHtml(core.formatBillionToman(row.avg15_trade_value_toman))}</td><td>${escapeHtml(core.formatPercent(row.legal_buy_pct, 0))}</td><td>${escapeHtml(core.formatPercent(row.legal_sell_pct, 0))}</td></tr>`).join("") || '<tr><td colspan="6" class="parity-empty">صف خرید معتبر برای نمایش نیست.</td></tr>';
+    const ranking = [...stocks].filter((row) => numeric(row.score) !== null).sort((a,b) => numeric(b.score) - numeric(a.score) || String(a.symbol).localeCompare(String(b.symbol), "fa"));
+    const stockMap = new Map(stocks.map((row) => [row.symbol, row]));
+    const leaderSet = new Set((Array.isArray(data.leader_symbols) && data.leader_symbols.length ? data.leader_symbols : leaderSymbols));
+    const leaders = [...leaderSet].map((symbol) => stockMap.get(symbol)).filter(Boolean).sort((a,b) => numeric(b.score) - numeric(a.score));
+    const position = (row) => marketPosition(row.score_rank || ranking.findIndex((item) => item.symbol === row.symbol) + 1, stocks.length);
+    const leaderRows = $("#leaderRows"); if (leaderRows) leaderRows.innerHTML = leaders.map((row) => `<tr><td>${escapeHtml(row.symbol)}</td><td class="${numeric(row.score) >= 0 ? "positive" : "negative"}">${escapeHtml(signed(row.score, 1))}</td><td>${escapeHtml(position(row))}</td><td>${escapeHtml(core.formatQueueBillion(row.buy_queue_value_toman))}</td></tr>`).join("") || parityEmpty;
+    const groups = new Map(); stocks.forEach((row) => { if (!row.industry) return; const group = groups.get(row.industry) || []; group.push(row); groups.set(row.industry, group); });
+    const sourceGroups = new Map((Array.isArray(data.industry_table) ? data.industry_table : []).map((row) => [row.industry, row]));
+    const industryGroups = [...groups.entries()].map(([industry, rows]) => { const source = sourceGroups.get(industry) || {}; const diffs = rows.map((row) => { const closePct = core.closePercent(row.close_price, row.yesterday_price); return numeric(row.last_pct) === null || closePct === null ? null : numeric(row.last_pct) - closePct; }); return {industry, rows, count:rows.length, median:source.median_score === undefined ? median(rows.map((row) => row.score)) : source.median_score, turnover:source.trade_value_toman === undefined ? rows.reduce((sum,row) => sum + (numeric(row.trade_value_toman) || 0), 0) : source.trade_value_toman, avg15:source.avg_trade_value_15d_toman, diff:median(diffs)}; }).sort((a,b) => (numeric(b.median) || -Infinity) - (numeric(a.median) || -Infinity));
+    const industryRows = $("#industryRows"); if (industryRows) industryRows.innerHTML = industryGroups.map((row,index) => `<tr><td>${escapeHtml(row.industry)}</td><td>${escapeHtml(core.faDigits(Math.max(1, Math.ceil(((index + 1) / industryGroups.length) * 100))))}</td><td>${escapeHtml(integer(row.count))}</td><td>${escapeHtml(signed(row.median, 1))}</td><td>${escapeHtml(core.formatBillionToman(row.turnover))}</td><td>${escapeHtml(core.formatBillionToman(row.avg15))}</td><td>${escapeHtml(core.formatPercent(row.diff, 1))}</td></tr>`).join("") || '<tr><td colspan="7" class="parity-empty">داده صنعت برای نمایش نیست.</td></tr>';
+    const industryRanks = new Map(); industryGroups.forEach((group) => { [...group.rows].sort((a,b) => (numeric(b.score) || -Infinity) - (numeric(a.score) || -Infinity)).forEach((row,index) => industryRanks.set(row.symbol, marketPosition(index + 1, group.rows.length))); });
+    const comprehensiveRows = $("#comprehensiveRows"); if (comprehensiveRows) comprehensiveRows.innerHTML = ranking.map((row) => { const closePct = core.closePercent(row.close_price, row.yesterday_price); const diff = numeric(row.last_pct) === null || closePct === null ? null : numeric(row.last_pct) - closePct; const maxOrder = numeric(row.max_order_volume || row.max_allowed_order_volume); const lot = maxOrder === null || numeric(row.last_price) === null ? null : Math.round((numeric(row.last_price) * maxOrder / 10 / 1e6) / 10) * 10; return `<tr><td>${escapeHtml(row.symbol)}</td><td>${escapeHtml(row.industry)}</td><td>${escapeHtml(signed(row.score, 1))}</td><td>${escapeHtml(signed(row.score_10d_total, 1))}</td><td>${escapeHtml(position(row))}</td><td>${escapeHtml(industryRanks.get(row.symbol) || "—")}</td><td>${escapeHtml(core.formatBillionToman(row.avg15_trade_value_toman))}</td><td>${escapeHtml(core.formatPercent(diff, 1))}</td><td>${escapeHtml(core.formatQueueBillion(row.buy_queue_value_toman || row.sell_queue_value_toman))}</td><td>${escapeHtml(unitlessMillion(row.buy_per_capita_toman))}</td><td>${escapeHtml(core.formatNumber(row.buyer_power, 1))}</td><td>${escapeHtml(core.formatPercent(row.legal_buy_pct, 0))}</td><td>${escapeHtml(core.formatPercent(row.legal_sell_pct, 0))}</td><td class="lot-cell" hidden>${escapeHtml(lot === null ? "—" : core.faDigits(lot))}</td></tr>`; }).join("") || parityEmpty;
+    toggleLotColumn(false);
+    const turnoverRows = Array.isArray(data.turnover_intraday) ? data.turnover_intraday : [];
+    if (turnoverRows.length) { const aligned = alignMinuteRows(turnoverRows); renderLineChart("#turnoverChart", aligned, [aligned.map((row) => row.stocks_turnover_hmt), aligned.map((row) => row.leveraged_turnover_hmt)], ["#8bb8c9", "#3f735b"], ["سهام", "صندوق‌های اهرمی"], {min:0,ticks:[0,1,2],digits:1,unit:" همت"}); } else renderMissingChart($("#turnoverChart"), "دادهٔ دقیقه‌ای ارزش معاملات در snapshot موجود نیست.");
+    setUpdate("#marketUpdate", latestTimestamp(sourceIntraday, timestamp)); setUpdate("#focusUpdate", timestamp); setUpdate("#leveragedUpdate", timestamp); setText("#turnoverNote", turnoverRows.length ? `آخرین داده: ${core.formatDate(latestTimestamp(turnoverRows, timestamp), true)}` : "منبع منتشرشده برای این بخش دادهٔ دقیقه‌ای ندارد؛ مقدار ساختگی جایگزین نشده است.");
+    renderMoneyBehind(data);
+  }
   function render(data, options) { currentData = data; renderSummary(data); renderChart(data); renderLists(data); renderParity(data, options); }
 
   const normalizeSortable = (value) => String(value === null || value === undefined ? "" : value)
@@ -205,7 +269,7 @@
         if (filter.operator === ">") return !(parsed.value > filter.number);
         if (filter.operator === "<") return !(parsed.value < filter.number);
         return parsed.value !== filter.number;
-      });
+      }) || Boolean(table._headlineActive && !table._headlineActive(row));
     });
   }
   function applyTableSort(table) {
@@ -252,8 +316,27 @@
       applyTableSort(table);
     });
   }
+  function renderFundsPayload(payload) {
+    const source = payload && Array.isArray(payload.rows) ? payload : {rows: []};
+    const funds = source.rows.filter((row) => !/اهرمی/i.test(String(row.description || "")) && numeric(row.portfolio_score) !== null);
+    const rows = $("#fundRows");
+    if (rows) rows.innerHTML = funds.map((row,index) => `<tr><td>${escapeHtml(core.faDigits(index + 1))}</td><td>${escapeHtml(row.symbol)}</td><td>${escapeHtml(core.formatPercent(row.bubble_pct, 1))}</td><td>${escapeHtml(core.formatBillionToman(row.liquidity * 1e9))}</td><td>${escapeHtml(signed(row.portfolio_score, 1))}</td><td>${escapeHtml(signed(row.board_score, 1))}</td><td>${escapeHtml(signed(row.score_diff, 1))}</td><td>${escapeHtml(core.faDigits(row.portfolio_last_update || row.report_date || "—"))}</td></tr>`).join("") || '<tr><td colspan="8" class="parity-empty">داده صندوق‌های سهامی موجود نیست.</td></tr>';
+    setText("#fundUpdate", source.generated_at ? `آخرین به‌روزرسانی: ${core.formatDate(source.generated_at, true)} · گزارش پرتفو: ${core.faDigits(source.report_date || "—")}` : "آخرین به‌روزرسانی: ثبت نشده");
+  }
+  function setupOverviewActions() {
+    const table = $("#comprehensiveTable");
+    const clearButton = $("#clearOverviewFilters");
+    const headlineButton = $("#headlinePreset");
+    const downloadButton = $("#downloadComprehensiveXlsx");
+    const fundsButton = $("#downloadFundsXlsx");
+    if (clearButton && !clearButton.dataset.bound) clearButton.addEventListener("click", () => { document.querySelectorAll(".table-tools input").forEach((input) => { input.value = ""; }); if (table) { table._headlineActive = null; applyTableFilter(table); } toggleLotColumn(false); if (headlineButton) headlineButton.removeAttribute("aria-pressed"); });
+    if (headlineButton && !headlineButton.dataset.bound) headlineButton.addEventListener("click", () => { if (!table) return; table._headlineActive = table._headlineActive ? null : (row) => { const value = (index) => { const parsed = sortValue(row.cells[index] && row.cells[index].textContent); return parsed.type === "number" ? parsed.value : null; }; const score = value(2), marketPositionValue = value(4), average = value(6), queue = value(8), legalSell = value(12); return score !== null && score > 4 && score < 7 && marketPositionValue !== null && marketPositionValue < 20 && average !== null && average > 30 && queue !== null && queue > 30 && legalSell !== null && legalSell > 30; }; toggleLotColumn(Boolean(table._headlineActive)); applyTableFilter(table); headlineButton.setAttribute("aria-pressed", String(Boolean(table._headlineActive))); });
+    if (downloadButton && !downloadButton.dataset.bound) downloadButton.addEventListener("click", () => { const rows = marketStocks(currentData || {}).map((row) => [row.symbol,row.industry,row.score,row.score_10d_total,row.score_position_pct,row.industry_position_pct,row.avg15_trade_value_toman,row.last_pct,row.buy_queue_value_toman,unitlessMillion(row.buy_per_capita_toman),row.buyer_power,row.legal_buy_pct,row.legal_sell_pct]); downloadTableXls("جدول-جامع-بازار.xls", ["نماد","صنعت","امتیاز","مجموع امتیاز ۱۰ روز اخیر","جایگاه بازار","جایگاه در صنعت","میانگین ارزش","اختلاف آخرین و پایانی","صف","س خرید","قدرت","خ حقوقی","ف حقوقی"], rows); });
+    if (fundsButton && !fundsButton.dataset.bound) fundsButton.addEventListener("click", () => { const rows = [...document.querySelectorAll("#fundRows tr")].filter((row) => row.cells.length >= 8).map((row) => [...row.cells].map((cell) => cell.textContent.trim())); downloadTableXls("صندوق‌های-سهامی.xls", ["رتبه","صندوق","حباب","میانگین ارزش روزانه","امتیاز پرتفو","امتیاز تابلو","اختلاف","آخرین به‌روزرسانی پرتفو"], rows); });
+    [clearButton, headlineButton, downloadButton, fundsButton].filter(Boolean).forEach((button) => { button.dataset.bound = "true"; });
+  }
   const renderWithTables = render;
-  render = function(data, options) { renderWithTables(data, options); enhanceTables(); };
+  render = function(data, options) { renderWithTables(data, options); enhanceTables(); setupOverviewActions(); };
 
   async function fetchJson(path) {
     const controller = new AbortController();
@@ -271,6 +354,7 @@
     try {
       const data = core.validateSnapshot(await fetchJson(`../data/market.json?ts=${Date.now()}`));
       render(data, data.options);
+      try { renderFundsPayload(await fetchJson(`../data/funds.json?ts=${Date.now()}`)); } catch (fundError) { renderFundsPayload(data.fund_report); console.warn(fundError); }
       try { renderParity(data, await fetchJson(`../data/options.json?ts=${Date.now()}`)); } catch (optionsError) { renderParity(data, data.options); console.warn(optionsError); }
       if (showToastMessage) showToast("نمای کلی ۲ به‌روزرسانی شد");
     } catch (error) {
