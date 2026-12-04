@@ -78,7 +78,7 @@
     setText("#overviewRiskValue", marketRisk === null ? "—" : core.formatInteger(marketRisk));
     setUpdate("#marketRiskUpdate", core.sourceTimestamp(data));
     const riskCard = $("#overviewRiskCard");
-    if (riskCard) riskCard.dataset.state = marketRisk === null ? "loading" : marketRisk <= 30 ? "low" : marketRisk <= 65 ? "medium" : "high";
+    if (riskCard) { riskCard.dataset.state = marketRisk === null ? "loading" : marketRisk <= 30 ? "low" : marketRisk <= 65 ? "medium" : "high"; riskCard.style.setProperty("--risk-pct", marketRisk === null ? "0%" : `${marketRisk}%`); }
     setText("#sourceName", data.source || "—");
     setText("#updatedAt", core.formatDate(core.sourceTimestamp(data)));
     setText("#sourceStatus", `منبع: ${data.source || "نامشخص"} · ${core.formatDate(core.sourceTimestamp(data))}`);
